@@ -6,6 +6,7 @@ psql -v ON_ERROR_STOP=1 -v app_pw="$APP_DB_PASSWORD" \
      --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<'EOSQL'
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
+CREATE EXTENSION IF NOT EXISTS vector;
 
 -- ===== Skema =====
 CREATE TABLE users (
@@ -35,11 +36,23 @@ CREATE TABLE messages (
 CREATE INDEX idx_chats_user_updated ON chats (user_id, updated_at DESC);
 CREATE INDEX idx_messages_chat ON messages (chat_id, id);
 
+-- ===== Knowledge Base (pgvector untuk rekomendasi topik & RAG tanya-jawab) =====
+CREATE TABLE knowledge_items (
+  id              serial PRIMARY KEY,
+  title           text NOT NULL,
+  category        text NOT NULL,
+  content         text NOT NULL,
+  sample_question text NOT NULL,
+  embedding       vector(384)
+);
+
 -- ===== Role aplikasi (bukan superuser, tidak bisa melewati RLS) =====
 CREATE ROLE speechai_app LOGIN PASSWORD :'app_pw';
 GRANT SELECT, INSERT ON users TO speechai_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON chats, messages TO speechai_app;
 GRANT USAGE, SELECT ON SEQUENCE messages_id_seq TO speechai_app;
+GRANT SELECT, INSERT, UPDATE ON knowledge_items TO speechai_app;
+GRANT USAGE, SELECT ON SEQUENCE knowledge_items_id_seq TO speechai_app;
 
 -- ===== Row Level Security: tiap user hanya melihat datanya sendiri =====
 ALTER TABLE chats    ENABLE ROW LEVEL SECURITY;

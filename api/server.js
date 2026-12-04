@@ -2,6 +2,7 @@
 const express = require("express");
 const { Pool } = require("pg");
 const jwt = require("jsonwebtoken");
+const client = require("prom-client");
 
 const {
   PORT = 3000,
@@ -13,6 +14,7 @@ const {
   JWT_SECRET,
   OLLAMA_URL = "http://host.docker.internal:11434",
   OLLAMA_MODEL = "llama3.2",
+  OLLAMA_EMBED_MODEL = "all-minilm",
 } = process.env;
 
 // ---------- Logging (satu baris JSON per kejadian, tampil di `docker compose logs api`) ----------
@@ -69,15 +71,44 @@ const app = express();
 app.disable("x-powered-by");
 app.use(express.json({ limit: "10kb" }));
 
-// Log tiap request (kecuali /health biar log tidak penuh)
+// ---------- Prometheus Metrics ----------
+const register = new client.Registry();
+client.collectDefaultMetrics({ register, prefix: "speechai_" });
+
+const httpRequestsTotal = new client.Counter({
+  name: "speechai_http_requests_total",
+  help: "Total HTTP requests",
+  labelNames: ["method", "route", "status"],
+  registers: [register],
+});
+
+const httpRequestDurationMs = new client.Histogram({
+  name: "speechai_http_request_duration_ms",
+  help: "HTTP request duration in ms",
+  labelNames: ["method", "route", "status"],
+  buckets: [5, 15, 50, 100, 250, 500, 1000, 3000, 10000],
+  registers: [register],
+});
+
+// Log & record metrics tiap request (kecuali /health dan /metrics)
 app.use((req, res, next) => {
   const t = Date.now();
   res.on("finish", () => {
     const path = req.originalUrl.split("?")[0];
-    if (path === "/health") return;
-    log("info", "request", { method: req.method, path, status: res.statusCode, ms: Date.now() - t, user: req.user && req.user.username });
+    if (path === "/health" || path === "/metrics") return;
+    const ms = Date.now() - t;
+    const route = (req.route && req.route.path) ? req.baseUrl + req.route.path : path;
+    const labels = { method: req.method, route, status: String(res.statusCode) };
+    httpRequestsTotal.inc(labels);
+    httpRequestDurationMs.observe(labels, ms);
+    log("info", "request", { method: req.method, path, status: res.statusCode, ms, user: req.user && req.user.username });
   });
   next();
+});
+
+app.get("/metrics", async (req, res) => {
+  res.set("Content-Type", register.contentType);
+  res.end(await register.metrics());
 });
 
 // ---------- Health check ----------
@@ -193,15 +224,145 @@ app.delete("/api/chats/:id", auth, ah(async (req, res) => {
   res.status(204).end();
 }));
 
+// ---------- Vector Embedding & Knowledge Base (pgvector) ----------
+// ---------- Vector Embedding & Knowledge Base (pgvector + Ollama) ----------
+async function embedText(text) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 15000);
+  try {
+    const r = await fetch(`${OLLAMA_URL}/api/embeddings`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: OLLAMA_EMBED_MODEL, prompt: String(text || "") }),
+      signal: ctrl.signal,
+    });
+    if (!r.ok) throw new Error("Ollama embeddings replied " + r.status);
+    const data = await r.json();
+    if (!Array.isArray(data.embedding) || !data.embedding.length) {
+      throw new Error("Invalid embedding response from Ollama");
+    }
+    return "[" + data.embedding.join(",") + "]";
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const KNOWLEDGE_SEED = [
+  {
+    title: "Job Interview: Tell Me About Yourself",
+    category: "Career",
+    content: "Use Present Simple for your current role, Present Perfect for experience, and mention one key achievement. Example: I have worked in software development for two years, focusing on backend APIs.",
+    sample_question: "Tell me about yourself and why you are interested in this role."
+  },
+  {
+    title: "University & College Campus Life",
+    category: "Education",
+    content: "Talk about your major, favorite classes, group assignments, or campus activities. Useful phrases: 'I am majoring in...', 'My favorite course this semester is...', 'I am working on a group project about...'.",
+    sample_question: "What are you studying in college, and how are your classes going this semester?"
+  },
+  {
+    title: "Ordering at a Cafe or Restaurant",
+    category: "Daily Life",
+    content: "Use polite modals like 'Could I have...' or 'I would like...' instead of 'I want'. Example: Could I have an iced latte with oat milk, please?",
+    sample_question: "Hi, welcome! What can I get started for you today?"
+  },
+  {
+    title: "Airport, Hotel & Travel Check-in",
+    category: "Travel",
+    content: "Key phrases: 'I have a reservation under...', 'Where is the boarding gate?', 'Could I get a window seat?'. Use polite questions when asking for directions.",
+    sample_question: "Good morning! May I see your passport and booking confirmation?"
+  },
+  {
+    title: "Talking About Past Experiences (Past Tense)",
+    category: "Grammar",
+    content: "Use Past Simple (went, saw, worked) for finished events with a specific time like 'yesterday' or 'last year'. Avoid mixing present verbs like 'Yesterday I go'.",
+    sample_question: "What did you do last weekend that you really enjoyed?"
+  },
+  {
+    title: "Making Polite Requests at Work",
+    category: "Workplace",
+    content: "Soften requests using 'Would you mind...', 'Could you please...', or 'I was wondering if...'. Example: Could you please review my pull request when you have a moment?",
+    sample_question: "Sure, I have a few minutes now. What do you need help with?"
+  },
+  {
+    title: "Expressing Opinions & Agreeing Politely",
+    category: "Discussion",
+    content: "Start with 'In my opinion...', 'I tend to think that...', or 'I see your point, however...'. Give one clear reason using 'because' or 'since'.",
+    sample_question: "Do you prefer working remotely or in an office, and why?"
+  },
+  {
+    title: "Small Talk & Weekend Plans (Future Tense)",
+    category: "Daily Life",
+    content: "Use 'going to' for decided plans (I am going to visit my family) and 'will' for spontaneous decisions or predictions.",
+    sample_question: "Hey! How has your week been going? Any plans for the weekend?"
+  },
+  {
+    title: "Explaining a Technical Project Clearly",
+    category: "Career",
+    content: "Structure explanations simply: Problem, Solution, and Result. Example: We built a containerized API with PostgreSQL to keep user data isolated and secure.",
+    sample_question: "Can you walk me through a recent project you are proud of?"
+  }
+];
+
+async function seedKnowledge() {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      const r = await pool.query("SELECT count(*)::int AS n FROM knowledge_items");
+      if (r.rows[0].n === 0) {
+        for (const item of KNOWLEDGE_SEED) {
+          const vec = await embedText(`${item.title}. ${item.category}. ${item.content}`);
+          await pool.query(
+            "INSERT INTO knowledge_items (title, category, content, sample_question, embedding) VALUES ($1, $2, $3, $4, $5::vector)",
+            [item.title, item.category, item.content, item.sample_question, vec]
+          );
+        }
+        log("info", "seeded knowledge_items with Ollama embeddings", { count: KNOWLEDGE_SEED.length, model: OLLAMA_EMBED_MODEL });
+      }
+      return true;
+    } catch (e) {
+      log("warn", "waiting to seed knowledge_items", { attempt: attempt + 1, error: e.message });
+      await new Promise(res => setTimeout(res, 2000));
+    }
+  }
+  return false;
+}
+
+async function searchKnowledge(queryText, limit = 3) {
+  await seedKnowledge();
+  const vec = await embedText(queryText);
+  const r = await pool.query(
+    `SELECT id, title, category, content, sample_question,
+            round((1 - (embedding <=> $1::vector))::numeric, 3) AS similarity
+     FROM knowledge_items
+     ORDER BY embedding <=> $1::vector
+     LIMIT $2`,
+    [vec, limit]
+  );
+  return r.rows;
+}
+
+app.get("/api/recommendations", auth, ah(async (req, res) => {
+  const q = typeof req.query.q === "string" ? req.query.q.trim().slice(0, 300) : "";
+  if (!q) {
+    const r = await pool.query("SELECT id, title, category, content, sample_question, 1.0 AS similarity FROM knowledge_items ORDER BY id LIMIT 4");
+    return res.json({ items: r.rows });
+  }
+  const items = await searchKnowledge(q, 3);
+  res.json({ items });
+}));
+
 // ---------- Kirim pesan & minta balasan AI ----------
-async function askOllama(messages, level, topic) {
+async function askOllama(messages, level, topic, ragContext = []) {
+  const ctxText = ragContext.length
+    ? "\nRelevant learning tips from our knowledge base:\n" + ragContext.map(k => `- ${k.title}: ${k.content}`).join("\n")
+    : "";
   const system = `You are a friendly English conversation partner for an Indonesian learner at ${level} level.
 Rules:
 - Reply in 1-3 short sentences, natural spoken English, no lists, no emojis.
 - Always end with one easy follow-up question so the learner keeps talking.
 - If the learner made a grammar or word-choice mistake, add a new final line starting with "Fix:" that shows the corrected sentence and a very short reason. If there was no mistake, do not add a Fix line.
 - Never write in Indonesian unless the learner is clearly stuck, then give one short hint.
-${topic ? "- Conversation topic: " + topic + "." : "- Start with small talk if there is no topic."}`;
+${topic ? "- Conversation topic: " + topic + "." : "- Start with small talk if there is no topic."}${ctxText}`;
 
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 120000);
@@ -240,10 +401,17 @@ app.post("/api/chats/:id/messages", auth, ah(async (req, res) => {
   });
   if (!past) return res.status(404).json({ error: "Chat not found" });
 
-  // 2) minta balasan ke Ollama (di luar transaksi DB)
+  // 2) cari konteks relevan dari pgvector + minta balasan ke Ollama (di luar transaksi DB)
+  let ragContext = [];
+  try {
+    ragContext = await searchKnowledge(`${topic} ${content}`, 2);
+  } catch (e) {
+    log("warn", "vector search skipped", { error: e.message });
+  }
+
   let reply;
   try {
-    reply = await askOllama([...past, { role: "user", content }], level, topic);
+    reply = await askOllama([...past, { role: "user", content }], level, topic, ragContext);
   } catch (e) {
     log("error", "ollama request failed", { error: e.message, url: OLLAMA_URL });
     return res.status(502).json({ error: "AI service is unavailable. Is Ollama running?" });
@@ -276,7 +444,10 @@ app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
   res.status(500).json({ error: "Internal server error" });
 });
 
-const server = app.listen(PORT, () => log("info", "api started", { port: Number(PORT), ollama: OLLAMA_URL, model: OLLAMA_MODEL }));
+const server = app.listen(PORT, () => {
+  log("info", "api started", { port: Number(PORT), ollama: OLLAMA_URL, model: OLLAMA_MODEL });
+  seedKnowledge();
+});
 
 function shutdown(sig) {
   log("info", "shutting down", { signal: sig });

@@ -133,13 +133,71 @@ Tabel: `users`, `chats` (milik user), `messages` (milik chat). Skema ada di `db/
 | 6 | Docker Compose | 3 layanan, 2 network, volume, healthcheck, `depends_on` |
 | 7 | Database & kontrol akses | PostgreSQL, role terbatas, RLS, hash password |
 
-## Rencana penggunaan layanan cloud
+## Deployment online (Azure)
 
-- Frontend: static hosting/CDN (atau container nginx di layanan container).
-- API: layanan container terkelola (mis. Cloud Run / ECS / Azure Container Apps), env dari secret manager.
-- Database: PostgreSQL terkelola (mis. Cloud SQL / RDS) dengan backup otomatis, menggantikan volume lokal.
-- AI: Ollama lokal diganti API LLM terkelola (cukup ubah `OLLAMA_URL`/kode `askOllama`).
-- Jaringan: HTTPS di depan web, database hanya di private network.
+**Demo:** https://web-speechai.agreeablebeach-2d64516c.indonesiacentral.azurecontainerapps.io/
+
+Akun demo: `alice / alice123` atau `bob / bob123`. Buka dengan Chrome.
+
+> Catatan: layanan online ini memakai kredit Azure for Students dan bisa dimatikan sewaktu-waktu untuk menghemat kredit. Kalau link tidak terbuka, hubungi tim.
+
+### Arsitektur di cloud
+
+```
+Browser → web-speechai (nginx) → api-speechai (Node.js) → Azure Database for PostgreSQL
+                                        └──────────────→ ollama-embed (Ollama)
+```
+
+| Komponen | Layanan Azure | Spesifikasi |
+| --- | --- | --- |
+| web-speechai | Container App | 0,25 vCPU, 0,5 GiB |
+| api-speechai | Container App | 0,25 vCPU, 0,5 GiB |
+| ollama-embed | Container App | 2 vCPU, 4 GiB, tanpa GPU |
+| db-speechai | Azure Database for PostgreSQL Flexible Server | Burstable B1ms, PostgreSQL 18, 32 GB |
+
+Semua berada di region Indonesia Central. Browser hanya berbicara dengan web, lalu nginx meneruskan `/api` dan `/health` ke API, jadi CORS tidak perlu diatur.
+
+### Konfigurasi API (environment variable)
+
+`DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `JWT_SECRET`, `OLLAMA_URL`, `OLLAMA_MODEL=llama3.2:1b`, `OLLAMA_EMBED_MODEL=all-minilm`.
+
+`DB_USER` **harus** `speechai_app` (role biasa), bukan akun admin. Akun admin Azure punya atribut `BYPASSRLS`, sehingga RLS tidak berlaku dan satu user bisa melihat chat user lain. Nilai rahasia tidak disimpan di repo.
+
+### Menyiapkan role database
+
+Dijalankan sekali dengan akun admin lewat `psql`:
+
+```sql
+CREATE ROLE speechai_app LOGIN;
+GRANT CONNECT ON DATABASE postgres TO speechai_app;
+GRANT USAGE ON SCHEMA public TO speechai_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO speechai_app;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO speechai_app;
+\password speechai_app
+```
+
+### Menyiapkan model Ollama
+
+Model disimpan di dalam container (tanpa volume), jadi **harus di-pull ulang** setiap container dibuat ulang:
+
+```
+curl -N <URL_OLLAMA>/api/pull -d '{"name":"all-minilm"}'
+curl -N <URL_OLLAMA>/api/pull -d '{"name":"llama3.2:1b"}'
+```
+
+### Build dan deploy image web
+
+Image web dibuild oleh GitHub Actions (`.github/workflows/build-web.yml`) dan disimpan di `ghcr.io/estherirenne/speechai-web`. Untuk memasang versi baru:
+
+```
+az containerapp update --name web-speechai --resource-group SpeechAI --image ghcr.io/estherirenne/speechai-web:v2
+```
+
+### Troubleshooting di cloud
+
+- Web menampilkan **502 / "DB down"** → cek `proxy_pass` di `web/nginx.conf`; alamatnya harus URL API Azure, bukan `api:3000`.
+- **"AI service is unavailable"** dengan error 404 → model belum di-pull. Error 500 → RAM container Ollama kurang.
+- User bisa melihat chat user lain → `DB_USER` API bukan `speechai_app`.
 
 ## Catatan kontribusi anggota
 
@@ -147,7 +205,7 @@ Tabel: `users`, `chats` (milik user), `messages` (milik chat). Skema ada di `db/
 |---|---|---|
 | ESTHER NASYA IRENNE | Frontend | Halaman Sign in/Sign up, alur Talk/Done, kotak edit teks, History, indikator server | 
 | PRISCILLA VALENCIA ANDOW | Backend/API | Pembuatan REST API, autentikasi JWT, integrasi AI Ollama, pembuatan skema PostgreSQL, pengaturan keamanan data |
-| MARYAM DINARA AL ADHAWIYYAH BURHANI | Database + Docker/Compose + pengujian | Konfigurasi Docker & Docker Compose, setup db PostgreSQL, skrip inisialisasi DB & RLS, bikin skenario pengujian aplikasi. |
+| MARYAM DINARA AL ADHAWIYYAH BURHANI | Database + Docker/Compose + pengujian | Konfigurasi Docker & Docker Compose, setup db PostgreSQL, skrip inisialisasi DB & RLS, bikin skenario pengujian aplikasi, deployment ke Azure Container Apps |
 
 ## Troubleshooting
 

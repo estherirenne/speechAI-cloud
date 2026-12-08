@@ -663,47 +663,6 @@
       animation: none !important;
     }
   }
-
-  .modal-backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: 50;
-    background: rgba(15, 23, 42, 0.35);
-    backdrop-filter: blur(4px);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 16px;
-  }
-  .modal-card {
-    width: 100%;
-    max-width: 340px;
-    background: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: 16px;
-    padding: 20px;
-    box-shadow: var(--shadow-md);
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    animation: fadeUp 0.15s ease-out;
-  }
-  .modal-card h3 {
-    margin: 0;
-    font-size: 1.02rem;
-    font-weight: 600;
-  }
-  .modal-card p {
-    margin: 0 0 6px;
-    font-size: 0.88rem;
-    color: var(--muted);
-  }
-  .modal-actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-  }
-
 </style>
 </head>
 <body>
@@ -852,17 +811,6 @@
   </section>
 </main>
 
-<div id="logoutModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="logoutTitle" hidden>
-  <div class="modal-card">
-    <h3 id="logoutTitle">Sign out?</h3>
-    <p>Are you sure you want to sign out?</p>
-    <div class="modal-actions">
-      <button id="cancelLogoutBtn" class="btn" type="button">No</button>
-      <button id="confirmLogoutBtn" class="btn primary" type="button">Yes</button>
-    </div>
-  </div>
-</div>
-
 <script>
 const $ = id => document.getElementById(id);
 const logEl = $("log"), statusEl = $("status"), errEl = $("err"), talkBtn = $("talk"), talkLabel = $("talkLabel"), liveEl = $("live");
@@ -894,11 +842,14 @@ showIntroBtn.addEventListener("click", () => {
 });
 
 /* ---------------- API helper ---------------- */
+// Kosong = request lewat Nginx di web yang sama (tanpa CORS)
+const API_BASE_URL = "";
 async function api(path, opts = {}) {
   const headers = { "Content-Type": "application/json" };
+  headers["ngrok-skip-browser-warning"] = "true"; // Hanya trik agar tidak diblokir
   if (token) headers.Authorization = "Bearer " + token;
   let res;
-  try { res = await fetch(path, { ...opts, headers }); }
+  try { res = await fetch(API_BASE_URL + path, { ...opts, headers, mode: 'cors' }); }
   catch (_) { throw new Error("Cannot reach the server. Is it running?"); }
   if (res.status === 204) return null;
   const data = await res.json().catch(() => ({}));
@@ -911,7 +862,7 @@ async function api(path, opts = {}) {
 async function checkHealth() {
   const el = $("health");
   try {
-    const r = await fetch("/health");
+    const r = await fetch(API_BASE_URL + "/health");
     const ok = r.ok;
     el.textContent = ok ? "Online" : "DB down";
     el.className = "status-dot " + (ok ? "up" : "down");
@@ -1029,30 +980,7 @@ $("authForm").addEventListener("submit", e => {
   }
   doAuth(authMode);
 });
-const logoutModal = $("logoutModal");
-
-function openLogoutModal() {
-  logoutModal.hidden = false;
-  $("confirmLogoutBtn").focus();
-}
-
-function closeLogoutModal() {
-  logoutModal.hidden = true;
-}
-
-$("logout").addEventListener("click", openLogoutModal);
-$("cancelLogoutBtn").addEventListener("click", closeLogoutModal);
-$("confirmLogoutBtn").addEventListener("click", () => {
-  closeLogoutModal();
-  logout();
-});
-
-logoutModal.addEventListener("click", e => {
-  if (e.target === logoutModal) closeLogoutModal();
-});
-document.addEventListener("keydown", e => {
-  if (!logoutModal.hidden && e.key === "Escape") closeLogoutModal();
-});
+$("logout").addEventListener("click", logout);
 
 /* ---------------- Chat list (History) ---------------- */
 function splitFix(full) {

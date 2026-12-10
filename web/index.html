@@ -663,6 +663,32 @@
       animation: none !important;
     }
   }
+    /* Sign-out Confirmation Modal */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    background: rgba(17, 19, 24, 0.28);
+    backdrop-filter: blur(4px);
+    display: grid;
+    place-items: center;
+    padding: 16px;
+  }
+  .modal-card {
+    width: 100%;
+    max-width: 340px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 20px;
+    box-shadow: var(--shadow-md);
+    animation: fadeUp 0.16s ease-out;
+  }
+  .modal-card h3 { margin: 0 0 6px; font-size: 1.05rem; }
+  .modal-card p { margin: 0 0 16px; font-size: 0.88rem; color: var(--muted); }
+  .modal-actions { display: flex; gap: 8px; justify-content: flex-end; }
+  .btn.danger { background: var(--live); border-color: var(--live); color: #fff; }
+  .btn.danger:hover:not(:disabled) { background: #b91c1c; }
 </style>
 </head>
 <body>
@@ -809,6 +835,17 @@
       </div>
     </div>
   </section>
+  <!-- Sign-out Confirmation Modal -->
+<div id="logoutModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="logoutTitle">
+  <div class="modal-card">
+    <h3 id="logoutTitle">Sign out?</h3>
+    <p>You will need to sign in again to access your saved chats.</p>
+    <div class="modal-actions">
+      <button id="cancelLogoutBtn" class="btn" type="button">Cancel</button>
+      <button id="confirmLogoutBtn" class="btn danger" type="button">Sign out</button>
+    </div>
+  </div>
+</div>
 </main>
 
 <script>
@@ -980,7 +1017,11 @@ $("authForm").addEventListener("submit", e => {
   }
   doAuth(authMode);
 });
-$("logout").addEventListener("click", logout);
+$("logout").addEventListener("click", () => { $("logoutModal").hidden = false; $("cancelLogoutBtn").focus(); });
+$("cancelLogoutBtn").addEventListener("click", () => { $("logoutModal").hidden = true; });
+$("confirmLogoutBtn").addEventListener("click", () => { $("logoutModal").hidden = true; logout(); });
+$("logoutModal").addEventListener("click", e => { if (e.target === $("logoutModal")) $("logoutModal").hidden = true; });
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("logoutModal").hidden) $("logoutModal").hidden = true; });
 
 /* ---------------- Chat list (History) ---------------- */
 function splitFix(full) {

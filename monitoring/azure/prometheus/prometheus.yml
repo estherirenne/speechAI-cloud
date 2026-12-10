@@ -1,0 +1,11 @@
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  - job_name: 'speechai-api'
+    scheme: https
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['api-speechai.agreeablebeach-2d64516c.indonesiacentral.azurecontainerapps.io']
+        labels:
+          service: 'speechai-api'
